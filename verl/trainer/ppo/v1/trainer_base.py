@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from functools import partial
 from numbers import Real
 from pprint import pprint
@@ -153,6 +154,28 @@ class PPOTrainer(ABC):
             self.kl_ctrl_in_reward = core_algos.get_kl_controller(self.config.algorithm.kl_ctrl)
 
         self.trainer_mode = self.config.trainer.v1.trainer_mode
+        cmve_layer = self.config.algorithm.get("cmve_log_prob_layer")
+        actor_config = self.config.actor_rollout_ref.actor
+        cmve_kl_coef = actor_config.get("cmve_kl_coef", 0.0)
+        rollout_correction = self.config.algorithm.get("rollout_correction")
+        if not isinstance(cmve_kl_coef, Real) or not math.isfinite(cmve_kl_coef) or cmve_kl_coef < 0:
+            raise ValueError("CMVE coefficient must be finite and nonnegative.")
+        if cmve_layer is not None and (
+            type(cmve_layer) is not int
+            or cmve_layer < 0
+            or self.trainer_mode != "sync"
+            or actor_config.strategy not in {"fsdp", "fsdp2"}
+            or (rollout_correction and rollout_correction.get("bypass_mode", False))
+        ):
+            raise ValueError("CMVE scoring requires a decoder layer index, sync FSDP, and actor log prob recomputation.")
+        if cmve_kl_coef and (
+            cmve_layer is None
+            or self.config.algorithm.adv_estimator != "grpo"
+            or actor_config.policy_loss.get("loss_mode", "vanilla") != "vanilla"
+            or (actor_config.policy_loss.get("rollout_correction") or {}).get("score_centering", False)
+            or is_distillation_enabled(self.config.get("distillation"))
+        ):
+            raise ValueError("The CFPO loss requires CMVE scoring and the standard GRPO actor loss.")
         self.parameter_sync_step = self.config.trainer.v1.get(self.trainer_mode, {}).get("parameter_sync_step", 1)
         self.replay_buffer = self._build_replay_buffer()
         self._rollout_moe_lb_metrics_accumulator = RolloutMoELoadBalanceMetricsAccumulator(
@@ -610,6 +633,11 @@ class PPOTrainer(ABC):
         # 4. compute old_log_prob
         with marked_timer("old_log_prob", timing_raw, color="blue"):
             batch = self._compute_old_log_prob(batch, metrics=metrics)
+
+        cmve_layer = self.config.algorithm.get("cmve_log_prob_layer")
+        if cmve_layer is not None:
+            with marked_timer("cmve_log_prob", timing_raw, color="blue"):
+                self._compute_cmve_log_prob(batch, cmve_layer, metrics)
 
         # 5. [OPTIONAL] compute ref_log_prob
         if self.use_reference_policy:
@@ -1717,6 +1745,34 @@ class PPOTrainer(ABC):
             metrics.update(calculate_debug_metrics(data))
 
         return batch
+
+    def _compute_cmve_log_prob(self, batch: KVBatchMeta, layer: int, metrics: dict) -> None:
+        cmve_batch = copy(batch)
+        cmve_batch.extra_info = {
+            **batch.extra_info,
+            "cmve_layer": layer,
+            "compute_loss": False,
+            "calculate_entropy": False,
+            "temperature": self.config.actor_rollout_ref.rollout.temperature,
+        }
+        output = self.actor_rollout_wg.compute_cmve_log_prob(cmve_batch)
+        if len(output) != len(batch):
+            raise ValueError("CMVE log probabilities must cover the same batch as the original scores.")
+        data = tq.kv_batch_get(
+            keys=batch.keys,
+            partition_id=batch.partition_id,
+            select_fields=["old_log_probs", "cmve_log_probs", "response_mask"],
+        )
+        original, counterfactual, mask = data["old_log_probs"], data["cmve_log_probs"], data["response_mask"]
+        if not torch.equal(original.offsets(), mask.offsets()) or not torch.equal(counterfactual.offsets(), mask.offsets()):
+            raise ValueError("CMVE scores must align with the original response tokens.")
+        included = mask.values().bool()
+        delta = (original.values() - counterfactual.values()).float()[included]
+        if not delta.numel() or not torch.isfinite(delta).all():
+            raise ValueError("CMVE scoring requires finite log probability differences on valid response tokens.")
+        metrics["actor/cmve_log_prob_delta_mean"] = delta.mean().item()
+        metrics["actor/cmve_log_prob_abs_delta_mean"] = delta.abs().mean().item()
+        metrics["actor/cmve_log_prob_abs_delta_max"] = delta.abs().max().item()
 
     def _compute_ref_log_prob(self, batch: KVBatchMeta, metrics: dict) -> KVBatchMeta:
         """Compute the reference log prob of the batch."""

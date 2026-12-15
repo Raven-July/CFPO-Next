@@ -184,6 +184,12 @@ def main(config):
         use_critic=need_critic(config),
     )
 
+    cmve_enabled = (
+        config.algorithm.get("cmve_log_prob_layer") is not None
+        or config.actor_rollout_ref.actor.get("cmve_kl_coef", 0.0) != 0.0
+    )
+    if cmve_enabled and not config.trainer.use_v1:
+        raise ValueError("CMVE requires the v1 trainer.")
     if config.trainer.use_v1:
         run_ppo(config, task_runner_class=TaskRunnerV1)
     else:

@@ -14,11 +14,20 @@
 set -euo pipefail
 
 PROJECT_ROOT=/groups/xitucheng213/home/share/yzy/Counterfact-Projects
-REPO_ROOT=${PROJECT_ROOT}/CFPO-Next
+REPO_ROOT=${CFPO_REPO_ROOT:-${PROJECT_ROOT}/CFPO-Next}
 IMAGE=${PROJECT_ROOT}/verl-vllm018.sif
 SINGULARITY=/opt/app/singularity/bin/singularity
 NVIDIA_LIB=/opt/app/nvidia/570.195.03/lib
 VERL_PACKAGES=/groups/xitucheng213/home/share/yzy/singularity-envs/verl-vllm018/packages
+
+case "${1:-}" in
+    --smoke-check|--smoke-train|--smoke-cmve|--smoke-cfpo)
+        if [[ -z ${CFPO_REPO_ROOT:-} || ! -d ${REPO_ROOT} || $(realpath -e -- "${REPO_ROOT}") == $(realpath -m -- "${PROJECT_ROOT}/CFPO-Next") ]]; then
+            echo "Set CFPO_REPO_ROOT to the personal CFPO-Next checkout for a smoke run." >&2
+            exit 2
+        fi
+        ;;
+esac
 
 echo "========== Job Info =========="
 echo "Job ID: ${SLURM_JOB_ID}"
@@ -37,6 +46,7 @@ echo "=============================="
         repo_root=$1
         nvidia_lib=$2
         verl_packages=$3
+        shift 3
 
         export LD_LIBRARY_PATH="${nvidia_lib}:${LD_LIBRARY_PATH:-}"
         export PYTHONNOUSERSITE=1
@@ -57,7 +67,12 @@ echo "=============================="
         python3 -m pip show verl
         echo "Runtime imports ready; verl loaded from:"
         python3 -c "import swanlab, torch, verl, vllm; print(verl.__file__)"
-        exec bash examples/cfpo_trainer/qwen3_vl_2b_GRPO-math.sh
-    ' bash "${REPO_ROOT}" "${NVIDIA_LIB}" "${VERL_PACKAGES}"
+        case "${1:-}" in
+            --smoke-check|--smoke-train|--smoke-cmve|--smoke-cfpo)
+                exec bash examples/cfpo_trainer/run_thinking_smoke.sh "$@"
+                ;;
+        esac
+        exec bash examples/cfpo_trainer/qwen3_vl_2b_GRPO-math.sh "$@"
+    ' bash "${REPO_ROOT}" "${NVIDIA_LIB}" "${VERL_PACKAGES}" "$@"
 
 echo "Job finished: $(date)"

@@ -10,7 +10,7 @@ REPO_ROOT=$(cd -- "${SCRIPT_DIR}/../.." && pwd)
 
 # verl reads these variables when initializing SwanLab. Offline mode writes a
 # syncable run directory without starting the deprecated local SQLite backend.
-export SWANLAB_LOG_DIR="${REPO_ROOT}/swanlog"
+export SWANLAB_LOG_DIR="${SWANLAB_LOG_DIR:-${REPO_ROOT}/swanlog}"
 export SWANLAB_MODE=local
 
 TRAIN_CONFIG=${SCRIPT_DIR}/datasets_math_train.json
@@ -29,7 +29,7 @@ python3 -m verl.trainer.main_ppo \
     data.train_files="${train_files}" \
     data.val_files="${val_files}" \
     data.prompt_key=problem \
-    data.format_prompt="${FORMAT_PROMPT}" \
+    "data.format_prompt='${FORMAT_PROMPT}'" \
     data.seed=42 \
     data.train_batch_size=384 \
     data.val_batch_size=512 \
@@ -65,14 +65,14 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.enable_chunked_prefill=True \
     actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
     actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu=24576 \
-    actor_rollout_ref.rollout.val_kwargs.n=1 \
-    actor_rollout_ref.rollout.val_kwargs.temperature=0.0 \
+    actor_rollout_ref.rollout.val_kwargs.n=2 \
+    actor_rollout_ref.rollout.val_kwargs.temperature=1.0 \
     actor_rollout_ref.rollout.val_kwargs.top_p=0.99 \
-    actor_rollout_ref.rollout.val_kwargs.do_sample=False \
+    actor_rollout_ref.rollout.val_kwargs.do_sample=True \
     actor_rollout_ref.ref.log_prob_use_dynamic_bsz=True \
     actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=24576 \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
-    reward.custom_reward_function.path="${REWARD_FUNCTION}" \
+    "reward.custom_reward_function.path='${REWARD_FUNCTION}'" \
     reward.custom_reward_function.name=compute_score \
     trainer.val_before_train=True \
     trainer.project_name=Counterfactual-R1 \

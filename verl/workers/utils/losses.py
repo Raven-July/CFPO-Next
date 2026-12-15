@@ -100,6 +100,10 @@ def ppo_loss(config: ActorConfig, model_output, data: TensorDict, dp_group=None)
         fields.append("rollout_is_weights")
     if "ref_log_prob" in data:
         fields.append("ref_log_prob")
+    if config.cmve_kl_coef:
+        if "cmve_log_probs" not in data:
+            raise ValueError("CFPO actor updates require counterfactual log probabilities.")
+        fields.append("cmve_log_probs")
     data = data.select(*fields).to_padded_tensor()
 
     response_mask = data["response_mask"].to(bool)
@@ -180,6 +184,20 @@ def ppo_loss(config: ActorConfig, model_output, data: TensorDict, dp_group=None)
         policy_loss += kl_loss * config.kl_loss_coef
         metrics["kl_loss"] = Metric(value=kl_loss, aggregation=metric_aggregation)
         metrics["kl_coef"] = config.kl_loss_coef
+
+    if config.cmve_kl_coef:
+        # The counterfactual forward supplies a fixed target for this actor update.
+        current = log_prob.float().masked_fill(~response_mask, 0.0)
+        counterfactual = data["cmve_log_probs"].detach().float().masked_fill(~response_mask, 0.0)
+        cmve_kld = kl_penalty(logprob=current, ref_logprob=counterfactual, kl_penalty="low_var_kl")
+        cmve_kl = agg_loss(
+            loss_mat=cmve_kld, loss_mask=response_mask, loss_agg_mode=loss_agg_mode, **config.global_batch_info
+        )
+        cmve_loss = -config.cmve_kl_coef * cmve_kl
+        policy_loss = policy_loss + cmve_loss
+        metrics["actor/cmve_kl"] = Metric(value=cmve_kl, aggregation=metric_aggregation)
+        metrics["actor/cmve_loss"] = Metric(value=cmve_loss, aggregation=metric_aggregation)
+        metrics["actor/cmve_kl_coef"] = config.cmve_kl_coef
 
     return policy_loss, metrics
 

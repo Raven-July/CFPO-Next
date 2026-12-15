@@ -1573,6 +1573,20 @@ class FSDPEngineWithLMHead(FSDPEngine):
         micro_batch = micro_batch.to(get_device_id())
         model_inputs, output_args = self.prepare_model_inputs(micro_batch=micro_batch)
 
+        cmve_layer = tu.get_non_tensor_data(data=micro_batch, key="cmve_layer", default=None)
+        if cmve_layer is not None:
+            if (
+                not forward_only
+                or self.model_config.hf_config.model_type != "qwen3_vl"
+                or not self.use_remove_padding
+                or self.use_ulysses_sp
+                or output_args.get("pad_size", 0)
+                or model_inputs["attention_mask"] is not None
+            ):
+                raise ValueError("CMVE scoring requires packed Qwen3-VL inference without sequence parallelism or padding.")
+            model_inputs["cmve_layer"] = cmve_layer
+            model_inputs["cmve_offsets"] = micro_batch["input_ids"].offsets()
+
         # Honor mixed_precision.param_dtype resolved during FSDP setup. When dtype is fp32,
         # autocast is a no-op at best and a footgun at worst, so skip it entirely.
         # getattr fallback: some subclasses (e.g. VeOmniEngine) bypass FSDPEngine.__init__

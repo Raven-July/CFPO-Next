@@ -312,12 +312,22 @@ def qwen3_vl_base_forward(
     pixel_values_videos: Optional[torch.FloatTensor] = None,
     image_grid_thw: Optional[torch.LongTensor] = None,
     video_grid_thw: Optional[torch.LongTensor] = None,
+    cmve_layer: Optional[int] = None,
+    cmve_offsets: Optional[torch.Tensor] = None,
     **kwargs,
 ):
     input_kwargs = _get_input_embeds(
         self, input_ids, attention_mask, pixel_values, pixel_values_videos, image_grid_thw, video_grid_thw
     )  # avoid lora module having multiple keyword arguments
     kwargs.update(input_kwargs)
+    if cmve_layer is not None:
+        from verl.models.transformers.qwen3_vl_cmve import cmve_decoder_forward, patch_qwen3_vl_text_attention
+
+        if not 0 <= cmve_layer < len(self.language_model.layers):
+            raise ValueError(f"CMVE layer {cmve_layer} is outside the Qwen3-VL decoder.")
+        patch_qwen3_vl_text_attention()
+        with cmve_decoder_forward(cmve_layer, input_ids, cmve_offsets, self.config.image_token_id):
+            return self.language_model(input_ids=None, **kwargs)
     return self.language_model(
         input_ids=None,
         **kwargs,
